@@ -8,13 +8,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
-import tools.jackson.databind.json.JsonMapper;
-
-import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -31,7 +29,7 @@ class ProfileApiTest {
     @Autowired
     private UserRegisteredListener listener;
     @Autowired
-    private JsonMapper json;
+    private JdbcClient db;
 
     private static RequestPostProcessor as(String subject, String... authorities) {
         return jwt().jwt(token -> token.subject(subject)).authorities(AuthorityUtils.createAuthorityList(authorities));
@@ -46,7 +44,7 @@ class ProfileApiTest {
     }
 
     private void register(long id, App app, String name) {
-        listener.onUserRegistered(json.writeValueAsString(new UserRegistered("e" + id, Instant.now(), id, app, name, "+919800000000")));
+        listener.onUserRegistered(UserRegistered.of(id, app, name, "+919800000000"));
     }
 
     private MvcTestResult put(RequestPostProcessor who, String path, String body) {
@@ -93,6 +91,8 @@ class ProfileApiTest {
         assertThat(put(STAFF, "/api/v1/drivers/10/approval", "{\"status\":\"APPROVED\"}")).hasStatusOk();
         assertThat(put(driver(10), "/api/v1/drivers/me", details("L10", "P10"))).bodyJson().extractingPath("$.approvalStatus").isEqualTo("APPROVED");
         assertThat(put(driver(10), "/api/v1/drivers/me", details("L10", "P11"))).bodyJson().extractingPath("$.approvalStatus").isEqualTo("PENDING");
+        assertThat(db.sql("select payload from outbox where event_key = '10' order by id").query(String.class).list()).hasSize(4)
+                .allMatch(event -> event.contains("\"carType\":\"SUV\"")).element(1).asString().contains("APPROVED");
     }
 
     @Test

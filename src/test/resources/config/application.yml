@@ -8,3 +8,8 @@ spring:
   kafka:
     listener:
       auto-startup: false
+    admin:
+      auto-create: false
+
+outbox:
+  relay: false

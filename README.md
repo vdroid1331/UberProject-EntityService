@@ -16,7 +16,7 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 | `GET /api/v1/drivers/{id}` | Services, and staff with `driver:view` |
 | `PUT /api/v1/drivers/{id}/approval` | Staff with `driver:approve` |
 
-A profile is created when the `user.registered` event arrives from Kafka. New drivers are `PENDING`, and become `PENDING` again when they change their licence or car.
+A profile is created when the `user.registered` event arrives from Kafka. New drivers are `PENDING`, and become `PENDING` again when they change their licence or car. Each change is published as `driver.profile`, which tells the location service who may go online.
 
 API docs: `/swagger-ui.html` while it runs.
 
