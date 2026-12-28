@@ -5,15 +5,19 @@ import com.example.contracts.CarDetails;
 import com.example.contracts.DriverApprovalStatus;
 import com.example.contracts.DriverProfile;
 import com.example.contracts.DriverProfileChanged;
+import com.example.contracts.RatingChanged;
 import com.example.contracts.RiderProfile;
 import com.example.contracts.SaveDriverRequest;
 import com.example.contracts.SaveRiderRequest;
 import com.example.contracts.UserRegistered;
 import com.example.kafkasupport.Outbox;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+
+import java.util.concurrent.TimeUnit;
 
 @Service
 @Transactional
@@ -22,12 +26,14 @@ public class ProfileService {
     private final RiderRepository riders;
     private final DriverRepository drivers;
     private final CarRepository cars;
+    private final DriverDocumentRepository documents;
     private final Outbox outbox;
 
-    public ProfileService(RiderRepository riders, DriverRepository drivers, CarRepository cars, Outbox outbox) {
+    public ProfileService(RiderRepository riders, DriverRepository drivers, CarRepository cars, DriverDocumentRepository documents, Outbox outbox) {
         this.riders = riders;
         this.drivers = drivers;
         this.cars = cars;
+        this.documents = documents;
         this.outbox = outbox;
     }
 
@@ -50,7 +56,7 @@ public class ProfileService {
     }
 
     public RiderProfile saveRider(Long id, SaveRiderRequest request) {
-        Rider rider = riders.findById(id).orElseThrow(() -> notFound("Rider", id));
+        Rider rider = riders.lock(id).orElseThrow(() -> notFound("Rider", id));
         rider.setName(request.name());
         return view(riders.saveAndFlush(rider));
     }
@@ -68,6 +74,7 @@ public class ProfileService {
                 || request.car() != null && !request.car().equals(carBefore);
         if (changed) {
             driver.setApprovalStatus(DriverApprovalStatus.PENDING);
+            driver.setApprovalNote(null);
         }
         driver.setName(request.name());
         driver.setLicenseNumber(request.licenseNumber());
@@ -81,13 +88,50 @@ public class ProfileService {
         return published(view(driver));
     }
 
-    public DriverProfile setApproval(Long id, DriverApprovalStatus status) {
+    public DriverProfile setApproval(Long id, DriverApprovalStatus status, String note) {
         Driver driver = findDriver(id);
-        if (status == DriverApprovalStatus.APPROVED && (driver.getLicenseNumber() == null || !cars.existsById(id))) {
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This driver has not added a licence and a car yet.");
+        if (status == DriverApprovalStatus.APPROVED) {
+            if (driver.getLicenseNumber() == null || !cars.existsById(id)) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This driver has not added a licence and a car yet.");
+            }
+            if (documents.countByDriverIdAndExpiresOnGreaterThanEqual(id, DriverDocument.today()) < DocumentType.values().length) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "A document is missing or has expired.");
+            }
         }
+        return changeApproval(driver, status, note);
+    }
+
+    /** A new document has to be checked again. */
+    public DriverDocument saveDocument(DriverDocument document) {
+        Driver driver = findDriver(document.getDriverId());
+        DriverDocument saved = documents.saveAndFlush(document);
+        if (driver.getApprovalStatus() != DriverApprovalStatus.PENDING) {
+            changeApproval(driver, DriverApprovalStatus.PENDING, null);
+        }
+        return saved;
+    }
+
+    /** Nobody drives with an expired licence, registration or insurance. */
+    @Scheduled(initialDelay = 1, fixedDelay = 60, timeUnit = TimeUnit.MINUTES)
+    public void stopDriversWithExpiredDocuments() {
+        for (Long id : documents.approvedDriversWithDocumentsExpiredBefore(DriverDocument.today())) {
+            changeApproval(findDriver(id), DriverApprovalStatus.PENDING, "A document has expired. Please upload a new one.");
+        }
+    }
+
+    private DriverProfile changeApproval(Driver driver, DriverApprovalStatus status, String note) {
         driver.setApprovalStatus(status);
+        driver.setApprovalNote(note);
         return published(view(drivers.saveAndFlush(driver)));
+    }
+
+    public void setRating(RatingChanged event) {
+        Double rating = event.count() == 0 ? null : event.average();
+        if (event.role() == App.DRIVER) {
+            drivers.lock(event.userId()).ifPresent(driver -> driver.setRating(rating));
+        } else {
+            riders.lock(event.userId()).ifPresent(rider -> rider.setRating(rating));
+        }
     }
 
     /** The location service only matches approved drivers. */
@@ -96,8 +140,9 @@ public class ProfileService {
         return profile;
     }
 
+    /** For changes. The lock keeps an approval and a new document from overwriting each other. */
     private Driver findDriver(Long id) {
-        return drivers.findById(id).orElseThrow(() -> notFound("Driver", id));
+        return drivers.lock(id).orElseThrow(() -> notFound("Driver", id));
     }
 
     @Transactional(readOnly = true)
@@ -125,7 +170,7 @@ public class ProfileService {
                 .map(c -> new CarDetails(c.getPlateNumber(), c.getBrand(), c.getModel(), c.getCarType(), c.getColor()))
                 .orElse(null);
         return new DriverProfile(driver.getId(), driver.getName(), driver.getPhoneNumber(), driver.getLicenseNumber(),
-                driver.getApprovalStatus(), driver.getRating(), car);
+                driver.getApprovalStatus(), driver.getRating(), car, driver.getApprovalNote());
     }
 
     private static ResponseStatusException notFound(String what, Long id) {

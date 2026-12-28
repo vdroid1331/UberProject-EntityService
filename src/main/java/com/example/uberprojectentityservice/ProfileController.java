@@ -70,7 +70,7 @@ public class ProfileController {
     @PutMapping("/drivers/{id}/approval")
     @PreAuthorize("hasAuthority('driver:approve')")
     public DriverProfile approveDriver(@PathVariable Long id, @Valid @RequestBody DriverApprovalRequest request) {
-        return profiles.setApproval(id, request.status());
+        return profiles.setApproval(id, request.status(), request.note());
     }
 
     @ExceptionHandler

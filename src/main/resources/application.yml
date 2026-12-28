@@ -17,6 +17,10 @@ spring:
     consumer:
       group-id: entity-service
       auto-offset-reset: earliest
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
   cloud:
     loadbalancer:
       cache:
@@ -35,3 +39,10 @@ eureka:
     prefer-ip-address: true
     lease-renewal-interval-in-seconds: 5
     lease-expiration-duration-in-seconds: 15
+
+storage:
+  # Any S3-compatible storage. Locally it is a container.
+  url: ${STORAGE_URL:http://localhost:${STORAGE_PORT:8333}}
+  bucket: driver-documents
+  access-key: ${STORAGE_ACCESS_KEY}
+  secret-key: ${STORAGE_SECRET_KEY}

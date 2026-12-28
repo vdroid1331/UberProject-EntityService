@@ -25,6 +25,7 @@ public class Driver {
     private String aadhaarNumber;
     @JdbcTypeCode(SqlTypes.VARCHAR)
     private DriverApprovalStatus approvalStatus = DriverApprovalStatus.PENDING;
+    private String approvalNote;
     private Double rating;
     @CreationTimestamp
     private Instant createdAt;
