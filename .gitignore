@@ -52,3 +52,6 @@ out/
 ### Temporary files ###
 *.tmp
 hs_err_pid*
+
+### Old published library ###
+/com/
