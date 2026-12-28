@@ -1,10 +1,13 @@
 package com.example.uberprojectentityservice;
 
+import com.example.contracts.App;
 import com.example.contracts.CarDetails;
+import com.example.contracts.DriverApprovalStatus;
 import com.example.contracts.DriverProfile;
 import com.example.contracts.RiderProfile;
 import com.example.contracts.SaveDriverRequest;
 import com.example.contracts.SaveRiderRequest;
+import com.example.contracts.UserRegistered;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,11 +27,27 @@ public class ProfileService {
         this.cars = cars;
     }
 
+    /** The same event can arrive twice, so an existing profile is left alone. */
+    public void create(UserRegistered event) {
+        if (event.app() == App.RIDER && !riders.existsById(event.userId())) {
+            Rider rider = new Rider();
+            rider.setId(event.userId());
+            rider.setName(event.name());
+            rider.setPhoneNumber(event.phoneNumber());
+            riders.save(rider);
+        }
+        if (event.app() == App.DRIVER && !drivers.existsById(event.userId())) {
+            Driver driver = new Driver();
+            driver.setId(event.userId());
+            driver.setName(event.name());
+            driver.setPhoneNumber(event.phoneNumber());
+            drivers.save(driver);
+        }
+    }
+
     public RiderProfile saveRider(Long id, SaveRiderRequest request) {
-        Rider rider = riders.findById(id).orElseGet(Rider::new);
-        rider.setId(id);
+        Rider rider = riders.findById(id).orElseThrow(() -> notFound("Rider", id));
         rider.setName(request.name());
-        rider.setPhoneNumber(request.phoneNumber());
         return view(riders.saveAndFlush(rider));
     }
 
@@ -37,11 +56,16 @@ public class ProfileService {
         return riders.findById(id).map(ProfileService::view).orElseThrow(() -> notFound("Rider", id));
     }
 
+    /** A different licence or car has to be approved again. */
     public DriverProfile saveDriver(Long id, SaveDriverRequest request) {
-        Driver driver = drivers.findById(id).orElseGet(Driver::new);
-        driver.setId(id);
+        Driver driver = findDriver(id);
+        CarDetails carBefore = view(driver).car();
+        boolean changed = !request.licenseNumber().equals(driver.getLicenseNumber())
+                || request.car() != null && !request.car().equals(carBefore);
+        if (changed) {
+            driver.setApprovalStatus(DriverApprovalStatus.PENDING);
+        }
         driver.setName(request.name());
-        driver.setPhoneNumber(request.phoneNumber());
         driver.setLicenseNumber(request.licenseNumber());
         if (request.aadhaarNumber() != null) {
             driver.setAadhaarNumber(request.aadhaarNumber());
@@ -51,6 +75,19 @@ public class ProfileService {
             saveCar(id, request.car());
         }
         return view(driver);
+    }
+
+    public DriverProfile setApproval(Long id, DriverApprovalStatus status) {
+        Driver driver = findDriver(id);
+        if (status == DriverApprovalStatus.APPROVED && (driver.getLicenseNumber() == null || !cars.existsById(id))) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This driver has not added a licence and a car yet.");
+        }
+        driver.setApprovalStatus(status);
+        return view(drivers.saveAndFlush(driver));
+    }
+
+    private Driver findDriver(Long id) {
+        return drivers.findById(id).orElseThrow(() -> notFound("Driver", id));
     }
 
     @Transactional(readOnly = true)

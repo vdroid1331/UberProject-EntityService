@@ -12,6 +12,11 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:${KAFKA_PORT:9094}}
+    consumer:
+      group-id: entity-service
+      auto-offset-reset: earliest
   cloud:
     loadbalancer:
       cache:

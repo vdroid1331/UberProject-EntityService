@@ -3,4 +3,8 @@ eureka:
   client:
     enabled: false
 MYSQL_ROOT_PASSWORD: unused
-JWT_SECRET: test-only-secret-with-at-least-32-characters
+SERVICE_SECRET: test-only-service-secret
+spring:
+  kafka:
+    listener:
+      auto-startup: false

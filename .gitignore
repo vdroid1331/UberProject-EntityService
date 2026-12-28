@@ -42,3 +42,13 @@ out/
 .env
 .env.*
 !.env.example
+
+### Never commit ###
+*.pem
+*.key
+*.p12
+*.jks
+
+### Temporary files ###
+*.tmp
+hs_err_pid*
