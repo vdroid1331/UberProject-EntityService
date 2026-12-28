@@ -1,0 +1,32 @@
+spring:
+  config:
+    # Local settings and secrets. Environment variables override them.
+    import: "optional:file:../infra/.env[.properties],optional:file:./infra/.env[.properties]"
+  application:
+    name: UberEntityService
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3307}/uber_entity?createDatabaseIfNotExist=true
+    username: root
+    password: ${MYSQL_ROOT_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  cloud:
+    loadbalancer:
+      cache:
+        # The Eureka client already keeps a local copy
+        enabled: false
+
+server:
+  port: 7476
+
+eureka:
+  client:
+    registry-fetch-interval-seconds: 5
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+  instance:
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5
+    lease-expiration-duration-in-seconds: 15

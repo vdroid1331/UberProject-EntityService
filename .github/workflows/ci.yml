@@ -1,0 +1,21 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # UberCommon has to sit next to this repo
+      - uses: actions/checkout@v7
+        with: {path: service}
+      - uses: actions/checkout@v7
+        with: {repository: "${{ github.repository_owner }}/UberCommon", path: UberCommon}
+      - uses: actions/setup-java@v6
+        with: {distribution: temurin, java-version: 25}
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew build
+        working-directory: service

@@ -1,1 +1,7 @@
 rootProject.name = 'UberProject-EntityService'
+
+// Shared code lives in its own repo, cloned next to this one.
+if (!file('../UberCommon').directory) {
+    throw new GradleException('Clone UberCommon next to this folder first')
+}
+includeBuild '../UberCommon'
