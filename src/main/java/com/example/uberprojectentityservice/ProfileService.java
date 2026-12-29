@@ -10,6 +10,7 @@ import com.example.contracts.RatingChanged;
 import com.example.contracts.RiderProfile;
 import com.example.contracts.SaveDriverRequest;
 import com.example.contracts.SaveRiderRequest;
+import com.example.contracts.ServiceType;
 import com.example.contracts.UserRegistered;
 import com.example.kafkasupport.AuditLog;
 import com.example.kafkasupport.Outbox;
@@ -19,6 +20,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.EnumSet;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -93,6 +96,12 @@ public class ProfileService {
         return published(view(driver));
     }
 
+    public DriverProfile setServices(Long id, Set<ServiceType> services) {
+        Driver driver = findDriver(id);
+        driver.setServices(services);
+        return published(view(drivers.saveAndFlush(driver)));
+    }
+
     public DriverProfile setApproval(Long staffId, Long id, DriverApprovalStatus status, String note) {
         Driver driver = findDriver(id);
         if (status == DriverApprovalStatus.APPROVED) {
@@ -153,7 +162,7 @@ public class ProfileService {
 
     /** The location service only matches approved drivers who are not suspended. */
     private DriverProfile published(DriverProfile profile) {
-        outbox.add(DriverProfileChanged.of(profile.id(), profile.suspended() ? DriverApprovalStatus.DENIED : profile.approvalStatus(), profile.car() == null ? null : profile.car().carType()));
+        outbox.add(DriverProfileChanged.of(profile.id(), profile.suspended() ? DriverApprovalStatus.DENIED : profile.approvalStatus(), profile.car() == null ? null : profile.car().carType(), profile.services()));
         return profile;
     }
 
@@ -187,7 +196,8 @@ public class ProfileService {
                 .map(c -> new CarDetails(c.getPlateNumber(), c.getBrand(), c.getModel(), c.getCarType(), c.getColor()))
                 .orElse(null);
         return new DriverProfile(driver.getId(), driver.getName(), driver.getPhoneNumber(), driver.getLicenseNumber(),
-                driver.getApprovalStatus(), driver.getRating(), car, driver.getApprovalNote(), driver.isSuspended());
+                driver.getApprovalStatus(), driver.getRating(), car, driver.getApprovalNote(), driver.isSuspended(),
+                driver.getServices() == null ? EnumSet.allOf(ServiceType.class) : driver.getServices());
     }
 
     private static ResponseStatusException notFound(String what, Long id) {

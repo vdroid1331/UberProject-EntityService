@@ -64,6 +64,13 @@ public class ProfileController {
         return profiles.saveDriver(Caller.of(caller).id(), request);
     }
 
+    /** What the driver wants to drive. It needs no new approval. */
+    @PutMapping("/drivers/me/services")
+    @PreAuthorize("hasRole('DRIVER')")
+    public DriverProfile saveMyServices(Authentication caller, @Valid @RequestBody ServicesRequest request) {
+        return profiles.setServices(Caller.of(caller).id(), request.services());
+    }
+
     @GetMapping("/drivers/{id}")
     @PreAuthorize("hasRole('SERVICE') or hasAuthority('driver:view')")
     public DriverProfile driver(Authentication caller, @PathVariable Long id) {
@@ -82,7 +89,7 @@ public class ProfileController {
 
     private static DriverProfile masked(DriverProfile d) {
         return new DriverProfile(d.id(), d.name(), Masks.mask(d.phoneNumber()), Masks.mask(d.licenseNumber()), d.approvalStatus(), d.rating(), d.car(),
-                d.approvalNote(), d.suspended());
+                d.approvalNote(), d.suspended(), d.services());
     }
 
     @ExceptionHandler

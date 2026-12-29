@@ -1,5 +1,8 @@
 package com.example.uberprojectentityservice;
 
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import com.jayway.jsonpath.JsonPath;
 import com.example.contracts.AccountStatusChanged;
 import com.example.contracts.App;
 import com.example.contracts.RatingChanged;
@@ -22,6 +25,7 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -278,5 +282,104 @@ class ProfileApiTest {
         assertThat(mvc.get().uri("/api/v1/drivers?suspended=true&q=90").with(STAFF)).bodyJson().isLenientlyEqualTo("{\"items\":[{\"approvalStatus\":\"APPROVED\",\"suspended\":true}]}");
         updates.onAccountStatusChanged(AccountStatusChanged.of(90L, App.DRIVER, false));
         assertThat(db.sql(last).query(String.class).single()).contains("APPROVED");
+    }
+
+    private MvcTestResult post(RequestPostProcessor who, String path, String body) {
+        return mvc.post().uri(path).with(who).contentType(MediaType.APPLICATION_JSON).content(body).exchange();
+    }
+
+    private MvcTestResult get(RequestPostProcessor who, String path) {
+        return mvc.get().uri(path).with(who).exchange();
+    }
+
+    @Test
+    void driversChooseWhatTheyDrive() {
+        register(200, App.DRIVER, "Asha");
+        put(driver(200), "/api/v1/drivers/me", details("L200", "P200"));
+        assertThat(get(driver(200), "/api/v1/drivers/me")).bodyJson().extractingPath("$.services.length()").isEqualTo(5);
+        assertThat(put(driver(200), "/api/v1/drivers/me/services", "{\"services\":[]}")).hasStatus(400);
+        assertThat(put(driver(200), "/api/v1/drivers/me/services", "{\"services\":[\"PARCEL\",\"RIDE\"]}")).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"services\":[\"RIDE\",\"PARCEL\"]}");
+        assertThat(db.sql("select payload from outbox where topic = 'driver.profile' and event_key = '200' order by id desc limit 1").query(String.class).single())
+                .contains("\"services\":[\"RIDE\",\"PARCEL\"]");
+        assertThat(put(rider(200), "/api/v1/drivers/me/services", "{\"services\":[\"RIDE\"]}")).hasStatus(403);
+    }
+
+    @Test
+    void ridersSaveAFewTrustedContacts() throws Exception {
+        register(210, App.RIDER, "Asha");
+        String path = "/api/v1/riders/me/contacts";
+        assertThat(post(rider(210), path, "{\"name\":\"Mum\",\"phoneNumber\":\"call me\"}")).hasStatus(400);
+        for (int i = 0; i < 5; i++) {
+            assertThat(post(rider(210), path, "{\"name\":\"Mum\",\"phoneNumber\":\"+91980000000" + i + "\"}")).hasStatusOk();
+        }
+        assertThat(post(rider(210), path, "{\"name\":\"Dad\",\"phoneNumber\":\"+919800000009\"}")).hasStatus(409);
+        MvcTestResult renamed = post(rider(210), path, "{\"name\":\"Aunt\",\"phoneNumber\":\"+919800000003\"}");
+        assertThat(renamed).hasStatusOk().bodyJson().extractingPath("$.length()").isEqualTo(5);
+        Integer aunt = JsonPath.read(renamed.getResponse().getContentAsString(), "$[0].id");
+        mvc.delete().uri(path + "/" + aunt).with(rider(211)).exchange();
+        assertThat(get(rider(210), path)).bodyJson().extractingPath("$[0].name").isEqualTo("Aunt");
+        assertThat(mvc.delete().uri(path + "/" + aunt).with(rider(210))).hasStatus(204);
+        assertThat(get(rider(210), path)).bodyJson().extractingPath("$.length()").isEqualTo(4);
+    }
+
+    @Test
+    void aCompanyIsApprovedByStaffAndRunByItsAdmins() throws Exception {
+        for (long id = 220; id < 224; id++) {
+            register(id, App.RIDER, "Rider " + id);
+        }
+        RequestPostProcessor manager = as("901", "rider:view", "rider:manage");
+        String path = "/api/v1/businesses";
+        String acme = "{\"name\":\"Acme\",\"gstin\":\"07AAACA1234A1Z5\",\"billingAddress\":\"Street 1\"}";
+        assertThat(get(rider(220), path + "/me")).hasStatus(204);
+        assertThat(post(rider(220), path, acme.replace("07AAACA1234A1Z5", "123"))).hasStatus(400);
+        MvcTestResult created = post(rider(220), path, acme.replace("{", "{\"currency\":\"AED\","));
+        assertThat(created).hasStatus(201).bodyJson().isLenientlyEqualTo("{\"business\":{\"status\":\"PENDING\",\"currency\":\"AED\"},\"role\":\"ADMIN\"}");
+        assertThat(post(rider(220), path, acme)).hasStatus(409);
+        Integer id = JsonPath.read(created.getResponse().getContentAsString(), "$.business.id");
+
+        String token = JsonPath.read(post(rider(220), path + "/me/invite", "").getResponse().getContentAsString(), "$.token");
+        assertThat(post(rider(221), path + "/join", "{\"token\":\"wrong\"}")).hasStatus(404);
+        assertThat(post(rider(221), path + "/join", "{\"token\":\"" + token + "\"}")).hasStatusOk().bodyJson().extractingPath("$.role").isEqualTo("MEMBER");
+        post(rider(220), path + "/me/invite", "");
+        assertThat(post(rider(222), path + "/join", "{\"token\":\"" + token + "\"}")).hasStatus(404); // replaced
+        assertThat(get(rider(221), path + "/me/members")).hasStatus(403);
+        assertThat(post(rider(221), path + "/me/invite", "")).hasStatus(403);
+
+        RequestPostProcessor service = as("service:x", "ROLE_SERVICE");
+        assertThat(get(service, "/internal/riders/221/business")).bodyJson().isLenientlyEqualTo("{\"businessId\":" + id + ",\"active\":false,\"currency\":\"AED\"}");
+        assertThat(get(service, "/internal/riders/223/business")).hasStatus(404);
+        assertThat(get(rider(221), "/internal/riders/221/business")).hasStatus(403);
+        String approve = "{\"status\":\"ACTIVE\",\"note\":\"Checked\"}";
+        assertThat(put(STAFF, path + "/" + id + "/status", approve)).hasStatus(403); // may only look
+        assertThat(put(manager, path + "/" + id + "/status", approve)).hasStatusOk();
+        assertThat(db.sql("select count(*) from outbox where topic = 'admin.action' and event_key = ?").param("business:" + id).query(Long.class).single()).isEqualTo(1);
+        assertThat(get(STAFF, path + "?q=acme&status=ACTIVE")).bodyJson().isLenientlyEqualTo("{\"items\":[{\"name\":\"Acme\",\"members\":2}]}");
+
+        assertThat(put(rider(220), path + "/me/members/221", "{\"role\":\"MEMBER\",\"monthlyLimitPaise\":50000}")).hasStatusOk();
+        assertThat(get(service, "/internal/riders/221/business")).bodyJson().isLenientlyEqualTo("{\"active\":true,\"monthlyLimitPaise\":50000}");
+        assertThat(put(rider(220), path + "/me/members/223", "{\"role\":\"MEMBER\"}")).hasStatus(404);
+        assertThat(put(rider(220), path + "/me/members/220", "{\"role\":\"MEMBER\"}")).hasStatus(409); // the last admin
+        assertThat(mvc.delete().uri(path + "/me/members/220").with(rider(220))).hasStatus(409);
+        assertThat(mvc.delete().uri(path + "/me/members/220").with(rider(221))).hasStatus(403);
+        put(rider(220), path + "/me/members/221", "{\"role\":\"ADMIN\"}");
+        assertThat(db.sql("select payload from outbox where topic = 'business.changed' and event_key = ? order by id desc limit 1").param(id.toString()).query(String.class).single())
+                .contains("\"adminIds\":[220,221]");
+        assertThat(mvc.delete().uri(path + "/me/members/220").with(rider(220))).hasStatus(204);
+        assertThat(get(rider(220), path + "/me")).hasStatus(204);
+    }
+
+    @Test
+    void twoAdminsCannotLeaveAtTheSameTime() throws Exception {
+        register(230, App.RIDER, "A");
+        register(231, App.RIDER, "B");
+        String path = "/api/v1/businesses";
+        post(rider(230), path, "{\"name\":\"Duo\",\"billingAddress\":\"Street 1\"}");
+        String token = JsonPath.read(post(rider(230), path + "/me/invite", "").getResponse().getContentAsString(), "$.token");
+        post(rider(231), path + "/join", "{\"token\":\"" + token + "\"}");
+        put(rider(230), path + "/me/members/231", "{\"role\":\"ADMIN\"}");
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            List<Callable<Integer>> both = Stream.of(230L, 231L).<Callable<Integer>>map(id -> () -> mvc.delete().uri(path + "/me/members/" + id).with(rider(id)).exchange().getResponse().getStatus()).toList();
+            assertThat(pool.invokeAll(both).stream().map(f -> f.resultNow())).containsExactlyInAnyOrder(204, 409);
+        }
     }
 }
