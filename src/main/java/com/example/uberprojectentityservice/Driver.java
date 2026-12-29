@@ -27,6 +27,7 @@ public class Driver {
     private DriverApprovalStatus approvalStatus = DriverApprovalStatus.PENDING;
     private String approvalNote;
     private Double rating;
+    private boolean suspended;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp

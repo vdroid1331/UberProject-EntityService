@@ -27,7 +27,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
 
-/** Drivers reach their own documents. Staff who check drivers can read them, but not change them. */
+/** Drivers reach their own documents. Staff who check drivers can read them, but not change them, and each time is logged. */
 @RestController
 @RequestMapping("/api/v1/drivers")
 class DocumentController {
@@ -35,9 +35,11 @@ class DocumentController {
     private static final Logger log = LoggerFactory.getLogger(DocumentController.class);
 
     private final DocumentService documents;
+    private final ProfileSearch search;
 
-    DocumentController(DocumentService documents) {
+    DocumentController(DocumentService documents, ProfileSearch search) {
         this.documents = documents;
+        this.search = search;
     }
 
     @PutMapping("/me/documents/{type}")
@@ -66,8 +68,10 @@ class DocumentController {
 
     @GetMapping("/{id}/documents/{type}/file")
     @PreAuthorize("hasAuthority('driver:view')")
-    ResponseEntity<byte[]> file(@PathVariable Long id, @PathVariable DocumentType type) {
-        return download(documents.file(id, type));
+    ResponseEntity<byte[]> file(Authentication caller, @PathVariable Long id, @PathVariable DocumentType type) {
+        DocumentService.File file = documents.file(id, type);
+        search.documentOpened(Caller.of(caller).id(), id, type);
+        return download(file);
     }
 
     /** As a download, so a browser never opens an uploaded file as part of this site. */

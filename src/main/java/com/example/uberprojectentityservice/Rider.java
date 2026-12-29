@@ -19,6 +19,7 @@ public class Rider {
     private String name;
     private String phoneNumber;
     private Double rating;
+    private boolean suspended;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp

@@ -1,5 +1,6 @@
 package com.example.uberprojectentityservice;
 
+import com.example.contracts.AccountStatusChanged;
 import com.example.contracts.App;
 import com.example.contracts.RatingChanged;
 import com.example.contracts.UserRegistered;
@@ -20,6 +21,7 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -40,7 +42,7 @@ class ProfileApiTest {
     @Autowired
     private JdbcClient db;
     @Autowired
-    private RatingListener ratings;
+    private ProfileUpdatesListener updates;
     @Autowired
     private ProfileService profiles;
     @Autowired
@@ -108,7 +110,7 @@ class ProfileApiTest {
         assertThat(put(STAFF, "/api/v1/drivers/10/approval", "{\"status\":\"APPROVED\"}")).hasStatusOk();
         assertThat(put(driver(10), "/api/v1/drivers/me", details("L10", "P10"))).bodyJson().extractingPath("$.approvalStatus").isEqualTo("APPROVED");
         assertThat(put(driver(10), "/api/v1/drivers/me", details("L10", "P11"))).bodyJson().extractingPath("$.approvalStatus").isEqualTo("PENDING");
-        assertThat(db.sql("select payload from outbox where event_key = '10' order by id").query(String.class).list()).hasSize(4)
+        assertThat(db.sql("select payload from outbox where topic = 'driver.profile' and event_key = '10' order by id").query(String.class).list()).hasSize(4)
                 .allMatch(event -> event.contains("\"carType\":\"SUV\"")).element(1).asString().contains("APPROVED");
     }
 
@@ -164,7 +166,7 @@ class ProfileApiTest {
         assertThat(approval(40)).isEqualTo("PENDING");
         assertThat(mvc.get().uri("/api/v1/drivers/me").with(driver(40))).bodyJson().extractingPath("$.approvalNote").asString().contains("expired");
         assertThat(put(STAFF, "/api/v1/drivers/40/approval", "{\"status\":\"APPROVED\"}")).hasStatus(422);
-        assertThat(db.sql("select payload from outbox where event_key = '40' order by id desc limit 1").query(String.class).single()).contains("PENDING");
+        assertThat(db.sql("select payload from outbox where topic = 'driver.profile' and event_key = '40' order by id desc limit 1").query(String.class).single()).contains("PENDING");
     }
 
     private String approval(long driver) {
@@ -175,10 +177,10 @@ class ProfileApiTest {
     void ratingsReachTheRightProfile() {
         register(50, App.DRIVER, "D");
         register(50, App.RIDER, "R");
-        ratings.onRatingChanged(RatingChanged.of(App.DRIVER, 50L, 4.5, 2));
+        updates.onRatingChanged(RatingChanged.of(App.DRIVER, 50L, 4.5, 2));
         assertThat(mvc.get().uri("/api/v1/drivers/50").with(STAFF)).bodyJson().extractingPath("$.rating").isEqualTo(4.5);
         assertThat(mvc.get().uri("/api/v1/riders/50").with(STAFF)).bodyJson().extractingPath("$.rating").isNull();
-        ratings.onRatingChanged(RatingChanged.of(App.DRIVER, 50L, 0, 0));
+        updates.onRatingChanged(RatingChanged.of(App.DRIVER, 50L, 0, 0));
         assertThat(mvc.get().uri("/api/v1/drivers/50").with(STAFF)).bodyJson().extractingPath("$.rating").isNull();
     }
 
@@ -214,5 +216,67 @@ class ProfileApiTest {
     void errorsUseProblemDetail() {
         assertThat(mvc.get().uri("/api/v1/riders/999").with(STAFF)).hasStatus(404).hasContentType(MediaType.APPLICATION_PROBLEM_JSON);
         assertThat(put(rider(1), "/api/v1/riders/me", "{\"name\":\"\"}")).hasStatus(400).bodyJson().extractingPath("$.errors.name").isNotNull();
+    }
+
+    private List<String> audited(String target) {
+        return db.sql("select payload from outbox where topic = 'admin.action' and event_key = ? order by id").param(target).query(String.class).list();
+    }
+
+    @Test
+    void staffSeeMaskedNumbersAndEveryLookIsLogged() {
+        register(70, App.DRIVER, "Meera");
+        put(driver(70), "/api/v1/drivers/me", details("LICENCE70", "KA70"));
+        upload(70, DocumentType.LICENCE, LocalDate.now().plusYears(1), PDF);
+        assertThat(mvc.get().uri("/api/v1/drivers/70").with(STAFF)).bodyJson().isLenientlyEqualTo("{\"phoneNumber\":\"•••••••••0000\",\"licenseNumber\":\"•••••CE70\"}");
+        assertThat(mvc.get().uri("/api/v1/drivers/70").with(as("service:x", "ROLE_SERVICE"))).bodyJson().extractingPath("$.phoneNumber").isEqualTo("+919800000000");
+        assertThat(mvc.get().uri("/api/v1/drivers?q=ka70").with(STAFF)).bodyJson()
+                .isLenientlyEqualTo("{\"items\":[{\"id\":70,\"phoneNumber\":\"•••••••••0000\",\"plateNumber\":\"KA70\",\"documents\":1}],\"more\":false}");
+        MvcTestResult revealed = mvc.post().uri("/api/v1/drivers/70/reveal").with(STAFF).contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Lost item\"}").exchange();
+        assertThat(revealed).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"phoneNumber\":\"+919800000000\",\"licenseNumber\":\"LICENCE70\"}");
+        assertThat(mvc.post().uri("/api/v1/drivers/70/reveal").with(STAFF).contentType(MediaType.APPLICATION_JSON).content("{}")).hasStatus(400);
+        mvc.get().uri("/api/v1/drivers/70/documents/LICENCE/file").with(STAFF).exchange();
+        put(STAFF, "/api/v1/drivers/70/approval", "{\"status\":\"DENIED\",\"note\":\"Blurry photo\"}");
+        assertThat(audited("driver:70")).hasSize(3).noneMatch(entry -> entry.contains("+91") || entry.contains("LICENCE70"));
+        assertThat(audited("driver:70").getLast()).contains("driver.approval", "\"before\":\"PENDING\",\"after\":\"DENIED\"", "Blurry photo", "\"actorId\":900");
+    }
+
+    @Test
+    void listsAreSearchedSortedAndExportedOnTheServer() throws Exception {
+        for (int i = 80; i < 83; i++) {
+            register(i, App.RIDER, "List " + (char) ('A' + i - 80));
+        }
+        register(83, App.RIDER, "=List D");
+        String path = "/api/v1/riders?q=List";
+        assertThat(mvc.get().uri(path + "&sort=name&size=2&page=1").with(STAFF)).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"items\":[{\"id\":81},{\"id\":82}],\"page\":1,\"more\":false}");
+        assertThat(mvc.get().uri(path + "&sort=-name&size=2").with(STAFF)).bodyJson().isLenientlyEqualTo("{\"items\":[{\"id\":82},{\"id\":81}],\"more\":true}");
+        assertThat(mvc.get().uri("/api/v1/riders").param("q", "#82").with(STAFF)).bodyJson().extractingPath("$.items.length()").isEqualTo(1);
+        assertThat(mvc.get().uri("/api/v1/riders").param("q", "%").with(STAFF)).bodyJson().extractingPath("$.items.length()").isEqualTo(0);
+        assertThat(mvc.get().uri("/api/v1/riders?q=0000").with(STAFF)).bodyJson().extractingPath("$.items.length()").isEqualTo(0); // only a whole phone number
+        assertThat(mvc.get().uri(path + "&sort=phone_number").with(STAFF)).hasStatus(400);
+        assertThat(mvc.get().uri(path + "&size=500").with(STAFF)).hasStatus(400);
+        assertThat(mvc.get().uri(path).with(as("900", "driver:view"))).hasStatus(403);
+        assertThat(mvc.get().uri(path).with(rider(80))).hasStatus(403);
+
+        String export = "/api/v1/riders/export?q=List&sort=name";
+        assertThat(mvc.get().uri(export).with(STAFF)).hasStatus(403).bodyJson().extractingPath("$.code").isEqualTo("SECOND_FACTOR_NEEDED");
+        MvcTestResult file = mvc.get().uri(export).with(as("900", "rider:view", "SECOND_FACTOR")).exchange();
+        assertThat(file).hasStatusOk().hasHeader("Content-Disposition", "attachment; filename=\"riders.csv\"");
+        assertThat(file.getResponse().getContentAsString(StandardCharsets.UTF_8)).contains("id,name,phoneNumber").contains("83,'=List D,").doesNotContain("+91");
+        assertThat(audited("riders")).hasSize(1);
+    }
+
+    @Test
+    void aSuspendedDriverIsNoLongerMatched() {
+        register(90, App.DRIVER, "Asha");
+        put(driver(90), "/api/v1/drivers/me", details("L90", "P90"));
+        uploadAll(90);
+        assertThat(mvc.get().uri("/api/v1/drivers?ready=true&status=PENDING&q=90").with(STAFF)).bodyJson().extractingPath("$.items.length()").isEqualTo(1);
+        put(STAFF, "/api/v1/drivers/90/approval", "{\"status\":\"APPROVED\"}");
+        String last = "select payload from outbox where topic = 'driver.profile' and event_key = '90' order by id desc limit 1";
+        updates.onAccountStatusChanged(AccountStatusChanged.of(90L, App.DRIVER, true));
+        assertThat(db.sql(last).query(String.class).single()).contains("DENIED");
+        assertThat(mvc.get().uri("/api/v1/drivers?suspended=true&q=90").with(STAFF)).bodyJson().isLenientlyEqualTo("{\"items\":[{\"approvalStatus\":\"APPROVED\",\"suspended\":true}]}");
+        updates.onAccountStatusChanged(AccountStatusChanged.of(90L, App.DRIVER, false));
+        assertThat(db.sql(last).query(String.class).single()).contains("APPROVED");
     }
 }

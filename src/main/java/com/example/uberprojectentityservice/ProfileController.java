@@ -6,6 +6,7 @@ import com.example.contracts.RiderProfile;
 import com.example.contracts.SaveDriverRequest;
 import com.example.contracts.SaveRiderRequest;
 import com.example.websupport.Caller;
+import com.example.websupport.Masks;
 import jakarta.validation.Valid;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -20,7 +21,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Riders and drivers only reach their own profile, under {@code /me}. */
+/** Riders and drivers only reach their own profile, under {@code /me}. Staff see phone and licence numbers masked. */
 @RestController
 @RequestMapping("/api/v1")
 public class ProfileController {
@@ -45,8 +46,10 @@ public class ProfileController {
 
     @GetMapping("/riders/{id}")
     @PreAuthorize("hasRole('SERVICE') or hasAuthority('rider:view')")
-    public RiderProfile rider(@PathVariable Long id) {
-        return profiles.rider(id);
+    public RiderProfile rider(Authentication caller, @PathVariable Long id) {
+        RiderProfile rider = profiles.rider(id);
+        return isService(caller) ? rider
+                : new RiderProfile(id, rider.name(), Masks.mask(rider.phoneNumber()), rider.rating(), rider.createdAt(), rider.suspended());
     }
 
     @GetMapping("/drivers/me")
@@ -63,14 +66,23 @@ public class ProfileController {
 
     @GetMapping("/drivers/{id}")
     @PreAuthorize("hasRole('SERVICE') or hasAuthority('driver:view')")
-    public DriverProfile driver(@PathVariable Long id) {
-        return profiles.driver(id);
+    public DriverProfile driver(Authentication caller, @PathVariable Long id) {
+        return isService(caller) ? profiles.driver(id) : masked(profiles.driver(id));
     }
 
     @PutMapping("/drivers/{id}/approval")
     @PreAuthorize("hasAuthority('driver:approve')")
-    public DriverProfile approveDriver(@PathVariable Long id, @Valid @RequestBody DriverApprovalRequest request) {
-        return profiles.setApproval(id, request.status(), request.note());
+    public DriverProfile approveDriver(Authentication caller, @PathVariable Long id, @Valid @RequestBody DriverApprovalRequest request) {
+        return masked(profiles.setApproval(Caller.of(caller).id(), id, request.status(), request.note()));
+    }
+
+    private static boolean isService(Authentication caller) {
+        return Caller.of(caller).has("ROLE_SERVICE");
+    }
+
+    private static DriverProfile masked(DriverProfile d) {
+        return new DriverProfile(d.id(), d.name(), Masks.mask(d.phoneNumber()), Masks.mask(d.licenseNumber()), d.approvalStatus(), d.rating(), d.car(),
+                d.approvalNote(), d.suspended());
     }
 
     @ExceptionHandler

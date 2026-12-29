@@ -1,5 +1,6 @@
 package com.example.uberprojectentityservice;
 
+import com.example.contracts.AccountStatusChanged;
 import com.example.contracts.App;
 import com.example.contracts.CarDetails;
 import com.example.contracts.DriverApprovalStatus;
@@ -10,6 +11,7 @@ import com.example.contracts.RiderProfile;
 import com.example.contracts.SaveDriverRequest;
 import com.example.contracts.SaveRiderRequest;
 import com.example.contracts.UserRegistered;
+import com.example.kafkasupport.AuditLog;
 import com.example.kafkasupport.Outbox;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -28,13 +30,16 @@ public class ProfileService {
     private final CarRepository cars;
     private final DriverDocumentRepository documents;
     private final Outbox outbox;
+    private final AuditLog audit;
 
-    public ProfileService(RiderRepository riders, DriverRepository drivers, CarRepository cars, DriverDocumentRepository documents, Outbox outbox) {
+    public ProfileService(RiderRepository riders, DriverRepository drivers, CarRepository cars, DriverDocumentRepository documents, Outbox outbox,
+                          AuditLog audit) {
         this.riders = riders;
         this.drivers = drivers;
         this.cars = cars;
         this.documents = documents;
         this.outbox = outbox;
+        this.audit = audit;
     }
 
     /** The same event can arrive twice, so an existing profile is left alone. */
@@ -88,7 +93,7 @@ public class ProfileService {
         return published(view(driver));
     }
 
-    public DriverProfile setApproval(Long id, DriverApprovalStatus status, String note) {
+    public DriverProfile setApproval(Long staffId, Long id, DriverApprovalStatus status, String note) {
         Driver driver = findDriver(id);
         if (status == DriverApprovalStatus.APPROVED) {
             if (driver.getLicenseNumber() == null || !cars.existsById(id)) {
@@ -98,6 +103,7 @@ public class ProfileService {
                 throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "A document is missing or has expired.");
             }
         }
+        audit.entry(staffId, "driver.approval", "driver:" + id).change("approvalStatus", driver.getApprovalStatus(), status).note(note).save();
         return changeApproval(driver, status, note);
     }
 
@@ -134,9 +140,20 @@ public class ProfileService {
         }
     }
 
-    /** The location service only matches approved drivers. */
+    public void setSuspended(AccountStatusChanged event) {
+        if (event.app() == App.DRIVER) {
+            drivers.lock(event.userId()).ifPresent(driver -> {
+                driver.setSuspended(event.suspended());
+                published(view(driver));
+            });
+        } else {
+            riders.lock(event.userId()).ifPresent(rider -> rider.setSuspended(event.suspended()));
+        }
+    }
+
+    /** The location service only matches approved drivers who are not suspended. */
     private DriverProfile published(DriverProfile profile) {
-        outbox.add(DriverProfileChanged.of(profile.id(), profile.approvalStatus(), profile.car() == null ? null : profile.car().carType()));
+        outbox.add(DriverProfileChanged.of(profile.id(), profile.suspended() ? DriverApprovalStatus.DENIED : profile.approvalStatus(), profile.car() == null ? null : profile.car().carType()));
         return profile;
     }
 
@@ -162,7 +179,7 @@ public class ProfileService {
     }
 
     private static RiderProfile view(Rider rider) {
-        return new RiderProfile(rider.getId(), rider.getName(), rider.getPhoneNumber(), rider.getRating(), rider.getCreatedAt());
+        return new RiderProfile(rider.getId(), rider.getName(), rider.getPhoneNumber(), rider.getRating(), rider.getCreatedAt(), rider.isSuspended());
     }
 
     private DriverProfile view(Driver driver) {
@@ -170,7 +187,7 @@ public class ProfileService {
                 .map(c -> new CarDetails(c.getPlateNumber(), c.getBrand(), c.getModel(), c.getCarType(), c.getColor()))
                 .orElse(null);
         return new DriverProfile(driver.getId(), driver.getName(), driver.getPhoneNumber(), driver.getLicenseNumber(),
-                driver.getApprovalStatus(), driver.getRating(), car, driver.getApprovalNote());
+                driver.getApprovalStatus(), driver.getRating(), car, driver.getApprovalNote(), driver.isSuspended());
     }
 
     private static ResponseStatusException notFound(String what, Long id) {
